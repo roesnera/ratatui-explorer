@@ -1,5 +1,5 @@
 [package]
-name = "ratatui-explorer"
+name = "ratatui_explorer"
 version = "0.3.0"
 edition = "2024"
 authors = ["Tatounee"]
@@ -16,10 +16,10 @@ categories = ["command-line-interface", "filesystem"]
 [dependencies]
 ratatui = { version = "0.30", features = ["unstable-widget-ref"] }
 educe = { version = "0.6.0", features = [
-    "Debug",
-    "PartialEq",
-    "Eq",
-    "Hash",
+  "Debug",
+  "PartialEq",
+  "Eq",
+  "Hash",
 ], default-features = false }
 
 

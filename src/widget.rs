@@ -58,11 +58,22 @@ impl File {
     /// Returns the text with the appropriate style to be displayed for the file.
     fn text(&self, theme: &Theme) -> Text<'_> {
         let style = if self.is_dir {
-            *theme.dir_style()
+            match self.selected {
+                true => *theme.selected_dir_style(),
+                false => *theme.dir_style(),
+            }
         } else {
-            *theme.item_style()
+            match self.selected {
+                true => *theme.selected_item_style(),
+                false => *theme.item_style(),
+            }
         };
         Span::styled(&self.name, style).into()
+    }
+
+    /// Toggles the selection status of `self`
+    pub fn toggle_file_select(&mut self) {
+        self.selected = !self.selected;
     }
 }
 
@@ -89,6 +100,8 @@ pub struct Theme {
     highlight_dir_style: Style,
     highlight_symbol: Option<String>,
     scroll_padding: usize,
+    selected_item_style: Style,
+    selected_dir_style: Style,
 }
 
 impl Theme {
@@ -115,6 +128,8 @@ impl Theme {
             highlight_dir_style: Style::new(),
             highlight_symbol: None,
             scroll_padding: 0,
+            selected_item_style: Style::new(),
+            selected_dir_style: Style::new(),
         }
     }
 
@@ -406,6 +421,20 @@ impl Theme {
     /// Returns the style of the non directories items of the theme.
     #[inline]
     #[must_use]
+    pub const fn selected_item_style(&self) -> &Style {
+        &self.selected_item_style
+    }
+
+    /// Returns the style of the directories items of the theme.
+    #[inline]
+    #[must_use]
+    pub const fn selected_dir_style(&self) -> &Style {
+        &self.selected_dir_style
+    }
+
+    /// Returns the style of the non directories items of the theme.
+    #[inline]
+    #[must_use]
     pub const fn item_style(&self) -> &Style {
         &self.item_style
     }
@@ -497,6 +526,8 @@ impl Default for Theme {
             highlight_dir_style: Style::default().fg(Color::LightBlue).bg(Color::DarkGray),
             highlight_symbol: None,
             scroll_padding: 0,
+            selected_item_style: Style::default().fg(Color::Red).bg(Color::Yellow),
+            selected_dir_style: Style::default().fg(Color::Red).bg(Color::LightYellow),
         }
     }
 }

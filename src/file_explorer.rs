@@ -1,4 +1,5 @@
 use std::{
+    fs::{self, FileType},
     io::Result,
     path::{Path, PathBuf},
     sync::Arc,
@@ -63,10 +64,11 @@ pub struct FileExplorer {
     cwd: PathBuf,
     files: Vec<File>,
     show_hidden: bool,
-    selected: usize,
+    selected_idx: usize,
     theme: Theme,
     #[educe(Debug(ignore), PartialEq(ignore), Hash(ignore))]
     filter: Option<Arc<Filter>>,
+    selected_files: Vec<File>,
 }
 
 impl FileExplorer {
@@ -100,17 +102,29 @@ impl FileExplorer {
     /// ```
     pub fn new() -> Result<FileExplorer> {
         let cwd = std::env::current_dir()?;
-        let files = Self::get_files(&cwd, false, None)?;
+        let files = Self::get_files(&cwd, false, None, None)?;
         let file_explorer = Self {
             cwd,
             files,
             show_hidden: false,
-            selected: 0,
+            selected_idx: 0,
             theme: Theme::new(),
             filter: None,
+            selected_files: Vec::new(),
         };
 
         Ok(file_explorer)
+    }
+
+    /// Toggles the selection status of `self`
+    pub fn toggle_file_select(&mut self) -> Result<()> {
+        self.files[self.selected_idx].toggle_file_select();
+        if let Some(idx) = self.selected_path_idx(&self.current().path) {
+            self.selected_files.swap_remove(idx);
+        } else {
+            self.selected_files.push(self.current().to_owned());
+        }
+        Ok(())
     }
 
     /// Build a ratatui widget to render the file explorer. The widget can then
@@ -203,22 +217,22 @@ impl FileExplorer {
 
         match input {
             Input::Up => {
-                self.selected = self.selected.wrapping_sub(1).min(self.files.len() - 1);
+                self.selected_idx = self.selected_idx.wrapping_sub(1).min(self.files.len() - 1);
             }
             Input::Down => {
-                self.selected = (self.selected + 1) % self.files.len();
+                self.selected_idx = (self.selected_idx + 1) % self.files.len();
             }
             Input::Home => {
-                self.selected = 0;
+                self.selected_idx = 0;
             }
             Input::End => {
-                self.selected = self.files.len() - 1;
+                self.selected_idx = self.files.len() - 1;
             }
             Input::PageUp => {
-                self.selected = self.selected.saturating_sub(SCROLL_COUNT);
+                self.selected_idx = self.selected_idx.saturating_sub(SCROLL_COUNT);
             }
             Input::PageDown => {
-                self.selected = (self.selected + SCROLL_COUNT).min(self.files.len() - 1);
+                self.selected_idx = (self.selected_idx + SCROLL_COUNT).min(self.files.len() - 1);
             }
             Input::Left => {
                 let parent = self.cwd.parent();
@@ -229,12 +243,13 @@ impl FileExplorer {
                 }
             }
             Input::Right => {
-                if self.files[self.selected].path.is_dir() {
-                    let path = self.files.swap_remove(self.selected).path;
+                if self.files[self.selected_idx].path.is_dir() {
+                    let path = self.files.swap_remove(self.selected_idx).path;
                     self.set_cwd(path)?;
                 }
             }
             Input::ToggleShowHidden => self.set_show_hidden(!self.show_hidden)?,
+            Input::ToggleSelected => self.toggle_file_select()?,
             Input::None => (),
         }
 
@@ -259,10 +274,15 @@ impl FileExplorer {
     #[inline]
     pub fn set_cwd<P: Into<PathBuf>>(&mut self, cwd: P) -> Result<()> {
         let cwd = cwd.into();
-        self.files = Self::get_files(&cwd, self.show_hidden, self.filter.as_ref())?;
+        self.files = Self::get_files(
+            &cwd,
+            self.show_hidden,
+            self.filter.as_ref(),
+            Some(self.selected()),
+        )?;
 
         self.cwd = cwd;
-        self.selected = 0;
+        self.selected_idx = 0;
 
         Ok(())
     }
@@ -299,7 +319,12 @@ impl FileExplorer {
             .map(|p| p.to_owned())
             .unwrap_or_else(|| working_file.clone());
 
-        self.files = Self::get_files(&cwd, self.show_hidden, self.filter.as_ref())?;
+        self.files = Self::get_files(
+            &cwd,
+            self.show_hidden,
+            self.filter.as_ref(),
+            Some(self.selected()),
+        )?;
 
         let selected_path = working_file;
         let selected = self
@@ -309,9 +334,43 @@ impl FileExplorer {
             .unwrap_or_default();
 
         self.cwd = cwd;
-        self.selected = selected;
+        self.selected_idx = selected;
 
         Ok(())
+    }
+
+    /// Returns a ref to the selected files array
+    pub fn selected(&self) -> &Vec<File> {
+        &self.selected_files
+    }
+
+    /// Returns the selected files array with directories resolved to their constituent files
+    pub fn resolved_selected(&self) -> Vec<File> {
+        let mut resolved: Vec<File> = Vec::new();
+        self.selected_files.iter().for_each(|f| {
+            if f.is_dir {
+                let dir_contents = fs::read_dir(f.path.clone()).unwrap();
+                dir_contents.for_each(|entry| {
+                    let entry = entry.unwrap();
+                    if entry.file_type().unwrap().is_file() {
+                        let path = entry.path();
+                        let file_type = path.metadata().as_ref().map(|f| f.file_type()).ok();
+                        let new_file = File {
+                            name: entry.file_name().into_string().unwrap(),
+                            selected: self.is_file_selected_by_path(&entry.path()),
+                            path,
+                            is_dir: false,
+                            is_hidden: false,
+                            file_type,
+                        };
+                        resolved.push(new_file);
+                    }
+                });
+            } else {
+                resolved.push(f.clone());
+            }
+        });
+        resolved
     }
 
     /// Sets whether hidden files should be shown in the file explorer.
@@ -341,8 +400,13 @@ impl FileExplorer {
     #[inline]
     pub fn set_show_hidden(&mut self, show_hidden: bool) -> Result<()> {
         self.show_hidden = show_hidden;
-        self.files = Self::get_files(&self.cwd, show_hidden, self.filter.as_ref())?;
-        self.selected = 0;
+        self.files = Self::get_files(
+            &self.cwd,
+            show_hidden,
+            self.filter.as_ref(),
+            Some(self.selected()),
+        )?;
+        self.selected_idx = 0;
 
         Ok(())
     }
@@ -393,8 +457,13 @@ impl FileExplorer {
         f: impl Fn(File) -> Option<File> + Send + Sync + 'static,
     ) -> Result<()> {
         self.filter = Some(Arc::new(f));
-        self.files = Self::get_files(&self.cwd, self.show_hidden, self.filter.as_ref())?;
-        self.selected = 0;
+        self.files = Self::get_files(
+            &self.cwd,
+            self.show_hidden,
+            self.filter.as_ref(),
+            Some(self.selected()),
+        )?;
+        self.selected_idx = 0;
 
         Ok(())
     }
@@ -420,8 +489,8 @@ impl FileExplorer {
     pub fn remove_filter_map(&mut self) -> Result<Option<Arc<Filter>>> {
         let filter = self.filter.take();
 
-        self.files = Self::get_files(&self.cwd, self.show_hidden, None)?;
-        self.selected = 0;
+        self.files = Self::get_files(&self.cwd, self.show_hidden, None, Some(self.selected()))?;
+        self.selected_idx = 0;
 
         Ok(filter)
     }
@@ -488,7 +557,7 @@ impl FileExplorer {
     #[inline]
     pub fn set_selected_idx(&mut self, selected: usize) {
         assert!(selected < self.files.len());
-        self.selected = selected;
+        self.selected_idx = selected;
     }
 
     /// Returns the current file or directory selected.
@@ -516,7 +585,7 @@ impl FileExplorer {
     #[inline]
     #[must_use]
     pub fn current(&self) -> &File {
-        &self.files[self.selected]
+        &self.files[self.selected_idx]
     }
 
     /// Returns the current working directory of the file explorer.
@@ -627,7 +696,7 @@ impl FileExplorer {
     #[inline]
     #[must_use]
     pub const fn selected_idx(&self) -> usize {
-        self.selected
+        self.selected_idx
     }
 
     /// Returns the theme of the file explorer.
@@ -656,6 +725,33 @@ impl FileExplorer {
         FileExplorerBuilder::build_with_theme(theme)
     }
 
+    fn selected_file_idx(&self, file: &File) -> Option<usize> {
+        self.selected_files
+            .iter()
+            .position(|f| f.name.eq(&file.name))
+    }
+
+    fn is_file_selected(&self, file: &File) -> bool {
+        self.selected_file_idx(file).is_some()
+    }
+
+    fn selected_path_idx(&self, file_path: &Path) -> Option<usize> {
+        self.selected_files.iter().position(|f| {
+            f.path
+                .clone()
+                .into_os_string()
+                .eq(&file_path.to_path_buf().into_os_string())
+        })
+    }
+
+    fn is_file_selected_by_path(&self, file_path: &PathBuf) -> bool {
+        if let Some(_) = self.selected_path_idx(file_path) {
+            true
+        } else {
+            false
+        }
+    }
+
     /// Get the files and directories in the current working directory and set them in the file explorer.
     /// It add the parent directory at the beginning of the [`Vec`](https://doc.rust-lang.org/stable/std/vec/struct.Vec.html)
     /// of files if it exist.
@@ -663,7 +759,13 @@ impl FileExplorer {
         working_dir: &Path,
         show_hidden: bool,
         filter: Option<&Arc<Filter>>,
+        selected: Option<&Vec<File>>,
     ) -> Result<Vec<File>> {
+        let selected = if let Some(sel) = selected {
+            sel
+        } else {
+            &Vec::new()
+        };
         let (mut dirs, mut none_dirs): (Vec<_>, Vec<_>) = std::fs::read_dir(working_dir)?
             .filter_map(|entry| {
                 let entry = entry.ok()?;
@@ -674,6 +776,13 @@ impl FileExplorer {
 
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let name = if is_dir { format!("{name}/") } else { name };
+                let selected = match selected
+                    .iter()
+                    .position(|f| if f.path.eq(&path) { true } else { false })
+                {
+                    Some(_) => true,
+                    None => false,
+                };
 
                 let is_hidden = {
                     #[cfg(unix)]
@@ -695,6 +804,7 @@ impl FileExplorer {
                     is_dir,
                     is_hidden,
                     file_type,
+                    selected,
                 };
                 if !show_hidden && file.is_hidden {
                     None
@@ -711,6 +821,16 @@ impl FileExplorer {
 
         let files = if let Some(parent) = working_dir.parent() {
             let mut files = Vec::with_capacity(1 + dirs.len() + none_dirs.len());
+            let parent_selected = match selected.iter().position(|f| {
+                if f.path.eq(&parent.to_path_buf()) {
+                    true
+                } else {
+                    false
+                }
+            }) {
+                Some(_) => true,
+                None => false,
+            };
 
             let parent = File {
                 name: "../".to_owned(),
@@ -718,6 +838,7 @@ impl FileExplorer {
                 is_dir: true,
                 is_hidden: false,
                 file_type: None,
+                selected: parent_selected,
             };
             if let Some(filter) = &filter {
                 if let Some(parent) = filter(parent) {

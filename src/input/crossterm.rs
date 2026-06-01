@@ -30,6 +30,7 @@ impl From<&Event> for Input {
                 KeyCode::End => Input::End,
                 KeyCode::PageUp => Input::PageUp,
                 KeyCode::PageDown => Input::PageDown,
+                KeyCode::Tab => Input::ToggleSelected,
                 _ => Input::None,
             };
 

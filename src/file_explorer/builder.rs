@@ -138,9 +138,10 @@ impl FileExplorerBuilder {
             cwd: PathBuf::new(),
             files: Vec::new(),
             show_hidden,
-            selected: 0,
+            selected_idx: 0,
             theme,
             filter,
+            selected_files: Vec::new(),
         };
 
         if self.custom_selected {

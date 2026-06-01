@@ -27,6 +27,9 @@ pub struct File {
     /// ```
     pub name: String,
 
+    /// Whether or not the file has been selected by the user
+    pub selected: bool,
+
     /// Returns the path of the file or directory.
     ///
     /// # Examples
